@@ -13,20 +13,26 @@ export function drainAfterRequestEnabled() {
   return v ? v === "1" : Boolean(process.env.VERCEL);
 }
 
+// Vercel'de bir çağrı en fazla 300 sn sürer: 6 dakikadan uzun "çalışıyor" görünen iş ölmüştür.
+const STALE_MIN = 6;
+
 export async function tick(budgetMs: number) {
-  const deadline = Date.now() + budgetMs;
-  await requeueStale(30);
+  const start = Date.now();
+  await requeueStale(STALE_MIN);
   await schedule();
-  const processed = await drain({ deadline, max: 200 });
+  const processed = await drain({ deadline: start + budgetMs - 60_000, jobDeadline: start + budgetMs, max: 200 });
   return { processed };
 }
 
 let draining = false;
-export async function drainBriefly(budgetMs = 45_000) {
+export async function drainBriefly() {
   if (draining) return;
   draining = true;
+  const start = Date.now();
   try {
-    await drain({ deadline: Date.now() + budgetMs, max: 20 });
+    await requeueStale(STALE_MIN);
+    // Yeni iş en çok 60 sn boyunca alınır; uzun işler (senkron) 230. saniyede durumunu saklayıp sırayı bırakır.
+    await drain({ deadline: start + 60_000, jobDeadline: start + 230_000, max: 20 });
   } catch (e) {
     console.error("[drain]", (e as Error).message);
   } finally {

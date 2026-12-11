@@ -115,6 +115,14 @@ export async function failJob(job: Job, error: unknown, opts: { retryable?: bool
   return retry;
 }
 
+/** Süreye sığmayan işi, deneme sayısını harcamadan yeni durumuyla hemen yeniden kuyruğa alır. */
+export async function continueJob(id: number, payload: Record<string, unknown>) {
+  await pool().query(
+    `update jobs set status='queued', payload=$2::jsonb, run_at=now(), locked_at=null, locked_by=null, attempts=greatest(attempts-1,0) where id=$1`,
+    [id, JSON.stringify(payload)],
+  );
+}
+
 export async function setProgress(id: number, progress: JobProgress) {
   await db().update(jobs).set({ progress }).where(eq(jobs.id, id));
 }

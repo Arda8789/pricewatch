@@ -55,12 +55,39 @@ export function hashProduct(p: NormalizedProduct): string {
 
 const numEq = (a: number | null | undefined, b: number | null | undefined) => (a ?? null) === (b ?? null) || (a != null && b != null && Math.abs(a - b) < 0.005);
 
+/** Süre sınırlı ortamlarda (Vercel) senkronun kaldığı yerden sürmesi için saklanan durum. */
+export type SyncResume = {
+  cursor: number | null;
+  startedAt: string;
+  effectiveMode: SyncMode;
+  updatedSince: string | null;
+  stats: SyncStats;
+  pages: number;
+};
+
+export type SyncResult = (SyncStats & { partial: false }) | { partial: true; resume: SyncResume };
+
+/** Tek seferde tam senkron (süre sınırı yok). */
 export async function runProductSync(
   storeId: string,
   mode: SyncMode,
   onProgress: (p: JobProgress) => Promise<void> = async () => {},
   apiOverride?: StoreApi,
 ): Promise<SyncStats> {
+  const r = await runProductSyncStep(storeId, mode, onProgress, apiOverride);
+  if (r.partial) throw new Error("Senkron tamamlanamadı.");
+  return r;
+}
+
+/** Süre sınırlı senkron adımı: deadline geçerse kaldığı yeri döndürür. */
+export async function runProductSyncStep(
+  storeId: string,
+  mode: SyncMode,
+  onProgress: (p: JobProgress) => Promise<void> = async () => {},
+  apiOverride?: StoreApi,
+  opts: { deadline?: number; resume?: SyncResume } = {},
+): Promise<SyncResult> {
+  const resume = opts.resume;
   const steps: Step[] = SYNC_STEPS.map((s) => ({ ...s }));
   const progress = async (key: string, state: Step["state"], detail?: string, pct?: number) => {
     const s = steps.find((x) => x.key === key)!;
@@ -72,12 +99,19 @@ export async function runProductSync(
   const store = await db().query.stores.findFirst({ where: eq(stores.id, storeId) });
   const integ = await db().query.storeIntegrations.findFirst({ where: eq(storeIntegrations.storeId, storeId) });
   if (!store || !integ) throw new Error("Mağaza bağlı değil.");
-  const startedAt = new Date();
-  const existingCount = await db().select({ n: sql<number>`count(*)::int` }).from(storeProducts).where(eq(storeProducts.storeId, storeId));
-  const initialImport = existingCount[0].n === 0;
-  const effectiveMode: SyncMode = initialImport || !integ.lastSyncAt ? "full" : mode;
-  const updatedSince = effectiveMode === "incremental" && integ.lastSyncAt ? new Date(integ.lastSyncAt.getTime() - 2 * 3600_000) : undefined;
-  const stats: SyncStats = {
+  const startedAt = resume ? new Date(resume.startedAt) : new Date();
+  const existingCount = resume ? null : await db().select({ n: sql<number>`count(*)::int` }).from(storeProducts).where(eq(storeProducts.storeId, storeId));
+  // Hiç tamamlanmış senkron yoksa (ör. yarıda kalmış ilk aktarım) ilk aktarım sayılır.
+  const initialImport = resume ? resume.stats.initialImport : existingCount![0].n === 0 || !integ.lastSyncAt;
+  const effectiveMode: SyncMode = resume ? resume.effectiveMode : initialImport || !integ.lastSyncAt ? "full" : mode;
+  const updatedSince = resume
+    ? resume.updatedSince
+      ? new Date(resume.updatedSince)
+      : undefined
+    : effectiveMode === "incremental" && integ.lastSyncAt
+      ? new Date(integ.lastSyncAt.getTime() - 2 * 3600_000)
+      : undefined;
+  const stats: SyncStats = resume ? { ...resume.stats } : {
     mode: effectiveMode,
     total: null,
     processed: 0,
@@ -98,6 +132,10 @@ export async function runProductSync(
   const api = apiOverride ?? (await storeApi(storeId));
   await progress("connect", "done", `${integ.apiHost}`);
 
+  if (resume) {
+    for (const k of ["permissions", "count"]) steps.find((x) => x.key === k)!.state = "done";
+    steps.find((x) => x.key === "count")!.detail = stats.total === null ? "Toplam sayı alınamadı" : `${stats.total} ürün`;
+  } else {
   // 2. izinler
   await progress("permissions", "running");
   const perms = await api.checkPermissions();
@@ -113,6 +151,7 @@ export async function runProductSync(
   await progress("count", "running");
   stats.total = await api.countProducts(updatedSince ? { updatedSince } : undefined).catch(() => null);
   await progress("count", "done", stats.total === null ? "Toplam sayı alınamadı" : `${stats.total} ürün${updatedSince ? " (güncellenen)" : ""}`);
+  }
 
   // 4. kategoriler ve markalar
   await progress("taxonomy", "running");
@@ -151,11 +190,19 @@ export async function runProductSync(
 
   // 5. ürünler
   await progress("products", "running", "0 ürün", 0);
-  let cursor: number | null = null;
-  let pages = 0;
+  let cursor: number | null = resume?.cursor ?? null;
+  let pages = resume?.pages ?? 0;
+  let pagesThisRun = 0;
   for (;;) {
+    // Her çağrıda en az bir sayfa işlenir; böylece süre ne kadar kısa olursa olsun senkron ilerler.
+    if (opts.deadline && pagesThisRun > 0 && Date.now() > opts.deadline) {
+      // Süre doldu: durum saklanır, iş aynı yerden yeniden kuyruğa alınır.
+      await progress("products", "running", `${stats.processed}${stats.total ? " / " + stats.total : ""} ürün · devam ediyor`);
+      return { partial: true, resume: { cursor, startedAt: startedAt.toISOString(), effectiveMode, updatedSince: updatedSince?.toISOString() ?? null, stats, pages } };
+    }
     const page = await api.listProducts({ cursor, updatedSince });
     pages++;
+    pagesThisRun++;
     const items = page.items.filter((p) => !p.parentExternalId); // varyantlar ana ürünün içinde işlenir
     if (items.length) await upsertPage(storeId, items, initialImport, stats, { catPath: pathOf, brandName });
     stats.processed += page.items.length;
@@ -197,7 +244,7 @@ export async function runProductSync(
     .where(eq(storeIntegrations.storeId, storeId));
   await progress("finalize", "done", stats.deleted ? `${stats.deleted} ürün mağazada artık yok` : "Tamamlandı", 100);
   await log("info", "sync", "Ürün senkronu tamamlandı", { ...stats }, storeId);
-  return stats;
+  return { ...stats, partial: false };
 }
 
 async function upsertPage(
@@ -215,12 +262,9 @@ async function upsertPage(
   const byExt = new Map(existing.map((e) => [e.externalId, e]));
   const now = new Date();
 
-  await db().transaction(async (tx) => {
-    for (const p of items) {
-      const hash = hashProduct(p);
-      const old = byExt.get(p.externalId);
+  const valuesOf = (p: NormalizedProduct, hash: string) => {
       const primaryCat = p.categoryExternalIds[0];
-      const values = {
+      return {
         storeId,
         externalId: p.externalId,
         name: p.name,
@@ -258,19 +302,50 @@ async function upsertPage(
         lastSeenAt: now,
         deletedAt: null,
       };
+  };
+
+  await db().transaction(async (tx) => {
+    // Yeni ürünler ve değişmeyenler toplu yazılır (uzak veritabanında gidiş-dönüş sayısını azaltır).
+    const fresh = items.filter((p) => !byExt.has(p.externalId));
+    const idByExt = new Map<number, string>();
+    if (fresh.length) {
+      const rows = await tx
+        .insert(storeProducts)
+        .values(fresh.map((p) => valuesOf(p, hashProduct(p))))
+        .returning({ id: storeProducts.id, externalId: storeProducts.externalId });
+      for (const r of rows) idByExt.set(r.externalId, r.id);
+      stats.created += rows.length;
+      const pid = (p: NormalizedProduct) => idByExt.get(p.externalId)!;
+      if (!initialImport) await tx.insert(productEvents).values(fresh.map((p) => ({ storeId, productId: pid(p), type: "created", changes: {} })));
+      const prices = fresh.filter((p) => p.salePrice !== null);
+      if (prices.length) await tx.insert(priceHistory).values(prices.map((p) => ({ storeId, storeProductId: pid(p), price: p.salePrice, listPrice: p.price, currency: p.currency })));
+      const stocks = fresh.filter((p) => p.inStock !== null);
+      if (stocks.length) await tx.insert(stockHistory).values(stocks.map((p) => ({ storeId, storeProductId: pid(p), inStock: p.inStock, stockAmount: p.stockAmount })));
+    }
+    const same = items.filter((p) => {
+      const old = byExt.get(p.externalId);
+      return old && old.contentHash === hashProduct(p) && old.status !== "deleted";
+    });
+    if (same.length) {
+      await tx
+        .update(storeProducts)
+        .set({ lastSeenAt: now })
+        .where(inArray(storeProducts.id, same.map((p) => byExt.get(p.externalId)!.id)));
+      stats.unchanged += same.length;
+    }
+    const sameSet = new Set(same.map((p) => p.externalId));
+
+    for (const p of items) {
+      const hash = hashProduct(p);
+      const old = byExt.get(p.externalId);
+      const values = valuesOf(p, hash);
       let productId: string;
       if (!old) {
-        const [row] = await tx.insert(storeProducts).values(values).returning({ id: storeProducts.id });
-        productId = row.id;
-        stats.created++;
-        if (!initialImport) await tx.insert(productEvents).values({ storeId, productId, type: "created", changes: {} });
-        if (p.salePrice !== null) await tx.insert(priceHistory).values({ storeId, storeProductId: productId, price: p.salePrice, listPrice: p.price, currency: p.currency });
-        if (p.inStock !== null) await tx.insert(stockHistory).values({ storeId, storeProductId: productId, inStock: p.inStock, stockAmount: p.stockAmount });
+        productId = idByExt.get(p.externalId)!;
       } else {
         productId = old.id;
-        if (old.contentHash === hash && old.status !== "deleted") {
-          await tx.update(storeProducts).set({ lastSeenAt: now }).where(eq(storeProducts.id, old.id));
-          stats.unchanged++;
+        if (sameSet.has(p.externalId)) {
+          // toplu güncellendi
         } else {
           await tx.update(storeProducts).set(values).where(eq(storeProducts.id, old.id));
           stats.updated++;

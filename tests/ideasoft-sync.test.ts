@@ -4,7 +4,7 @@ import { db } from "@/server/db";
 import { priceHistory, productEvents, productVariants, reviews, storeIntegrations, storeProducts, stores } from "@/server/db/schema";
 import { completeConnection, startConnection, storeApi } from "@/server/integrations/connection";
 import { ideasoft, ideasoftSalePrice, normalizeProduct } from "@/server/integrations/ideasoft/adapter";
-import { runProductSync } from "@/server/sync/productSync";
+import { runProductSync, runProductSyncStep, type SyncResume } from "@/server/sync/productSync";
 import { hmacSha256Base64 } from "@/server/lib/crypto";
 import { FakeIdeasoft } from "./fakes/ideasoft";
 import { makeStore, makeUser, resetDb } from "./helpers";
@@ -69,6 +69,29 @@ describe("OAuth ve senkron", () => {
     expect(integ?.accessTokenEnc).not.toContain("at_");
     expect((await db().query.stores.findFirst({ where: eq(stores.id, store.id) }))?.status).toBe("connected");
     await expect(completeConnection({ state: "uydurma", code: "x", userId: user.id })).rejects.toThrow(/Güvenlik/);
+  });
+
+  it("süre sınırlı senkron sayfa sayfa kaldığı yerden sürer ve sonunda tam senkronla aynı sonucu verir", async () => {
+    const { store } = await connect(fake);
+    let resume: SyncResume | undefined;
+    let steps = 0;
+    for (;;) {
+      const r = await runProductSyncStep(store.id, "full", undefined, undefined, { deadline: Date.now() - 1, resume });
+      steps++;
+      if (!r.partial) {
+        expect(r.created).toBe(250);
+        expect(r.initialImport).toBe(true);
+        expect(r.deleted).toBe(0);
+        break;
+      }
+      resume = r.resume;
+      expect(steps).toBeLessThan(10);
+    }
+    expect(steps).toBe(3); // 250 ürün / sayfa başına 100
+    const count = await db().select({ n: sql<number>`count(*)::int` }).from(storeProducts).where(eq(storeProducts.storeId, store.id));
+    expect(count[0].n).toBe(250);
+    const integ = await db().query.storeIntegrations.findFirst({ where: eq(storeIntegrations.storeId, store.id) });
+    expect(integ?.lastFullSyncAt).toBeTruthy();
   });
 
   it("ilk tam senkron bütün sayfaları çeker, varyantları ve yorumları kaydeder", async () => {

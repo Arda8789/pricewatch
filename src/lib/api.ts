@@ -17,8 +17,25 @@ export class ApiError extends Error {
   }
 }
 
+// Oturum bilgisi gelmeden gönderilen değiştirme istekleri (ör. sayfa açılışında tercih kaydı) belirteci bekler.
+let csrfLoading: Promise<void> | null = null;
+async function ensureCsrf() {
+  if (csrf) return;
+  csrfLoading ??= fetch("/api/auth/me", { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((m: { csrfToken?: string } | null) => {
+      if (m?.csrfToken && !csrf) csrf = m.csrfToken;
+    })
+    .catch(() => {})
+    .finally(() => {
+      csrfLoading = null;
+    });
+  await csrfLoading;
+}
+
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const method = init.method ?? "GET";
+  if (method !== "GET" && !path.startsWith("/auth/")) await ensureCsrf();
   const res = await fetch(`/api${path}`, {
     method,
     headers: { "Content-Type": "application/json", ...(method !== "GET" ? { "x-csrf-token": csrf } : {}) },

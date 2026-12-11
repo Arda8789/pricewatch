@@ -15,19 +15,26 @@ import { log } from "../lib/logger";
 import { runMatching } from "../matching/engine";
 import { notify } from "../notifications";
 import { fillReport, type ReportType } from "../reports/generate";
-import { runProductSync, type SyncMode } from "../sync/productSync";
+import { runProductSyncStep, type SyncMode, type SyncResume } from "../sync/productSync";
 import { enqueue, purgeOldJobs, setProgress, type Job } from "./queue";
 
-export type Handler = (job: Job) => Promise<Record<string, unknown> | void>;
+export type JobContext = { deadline?: number };
+/** İş süreye sığmazsa `{ __continue: yeniPayload }` döndürür; iş aynı kayıtla yeniden kuyruğa girer. */
+export type Handler = (job: Job, ctx: JobContext) => Promise<Record<string, unknown> | void>;
 
 const msgProgress = (job: Job) => async (message: string, pct?: number) => setProgress(job.id, { message, pct });
 
 export const HANDLERS: Record<string, Handler> = {
-  "store.sync": async (job) => {
+  "store.sync": async (job, ctx) => {
     const storeId = job.storeId!;
     const mode = (job.payload.mode as SyncMode) ?? "incremental";
     try {
-      const stats = await runProductSync(storeId, mode, (p) => setProgress(job.id, p));
+      const r = await runProductSyncStep(storeId, mode, (p) => setProgress(job.id, p), undefined, {
+        deadline: ctx.deadline,
+        resume: (job.payload.resume as SyncResume | undefined) ?? undefined,
+      });
+      if (r.partial) return { __continue: { ...job.payload, resume: r.resume } };
+      const stats = r;
       await enqueue("matching.run", { storeId, dedupeKey: `match:${storeId}`, priority: 4 });
       if (stats.initialImport) {
         await notify(storeId, { type: "system", severity: "success", title: "İlk senkronizasyon tamamlandı", body: `${stats.created} ürün aktarıldı.`, link: "/overview", dedupeKey: `firstsync:${storeId}` });
