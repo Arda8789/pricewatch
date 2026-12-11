@@ -54,7 +54,9 @@ export function ideasoftSalePrice(price1: number | null, discount: number | null
   const d = discount ?? 0;
   if (d > 0) {
     if (discountType === 1) return Math.round(price1 * (1 - d / 100) * 100) / 100;
-    if (d < price1) return d;
+    // "Fiyat" tipinde girilen değer, vitrinde gösterilen satış fiyatının kendisidir; liste fiyatından yüksek olsa da
+    // (UstaPazar'da görüldüğü gibi) mağaza bu fiyattan satar. Her zaman bu değer alınır.
+    return d;
   }
   return price1;
 }

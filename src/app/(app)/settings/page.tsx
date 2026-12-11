@@ -9,7 +9,7 @@ import { api, useApi } from "@/lib/api";
 import { dateTime, num, relTime } from "@/lib/format";
 
 type StoreInfo = {
-  store: { id: string; name: string; domain: string; platform: string; logoUrl: string | null; status: string; settings: { targetMarginPct?: number | null; minMarginPct?: number | null; pricingStrategy?: string; scanIntervalHours?: number; syncIntervalHours?: number } };
+  store: { id: string; name: string; domain: string; platform: string; logoUrl: string | null; status: string; settings: { targetMarginPct?: number | null; minMarginPct?: number | null; pricingStrategy?: string; scanIntervalHours?: number; syncIntervalHours?: number; fxRates?: Record<string, number> } };
   connection: { platform: string; apiHost: string; clientId: string | null; hasClientSecret: boolean; usesAppCredentials: boolean; status: string; scopes: string | null; lastError: string | null; connectedAt: string | null; lastSyncAt: string | null; lastFullSyncAt: string | null; tokenExpiresAt: string | null; refreshExpiresAt: string | null; redirectUri: string } | null;
   counts: { total: number; active: number; inStock: number; categories: number; brands: number };
   lastSyncJob: { id: number; status: string; lastError: string | null; finishedAt: string | null; progress: { message?: string } } | null;
@@ -278,6 +278,12 @@ function Preferences({ info, reload }: { info: StoreInfo; reload: () => void }) 
             ))}
           </Select>
         </Field>
+        <Field label="Euro kuru (1 € = ? ₺)" hint="IdeaSoft'ta Euro girilen fiyatlar bu sabit kurla TL'ye çevrilir; vitrin fiyatı ve rakip karşılaştırması bu değerle yapılır">
+          <Input type="number" min={0} step="0.01" value={s.fxRates?.EUR ?? ""} onChange={(e) => setS({ ...s, fxRates: { ...(s.fxRates ?? {}), EUR: e.target.value === "" ? 0 : Number(e.target.value) } })} />
+        </Field>
+        <Field label="Dolar kuru (1 $ = ? ₺)" hint="Dolar fiyat kullanmıyorsanız boş bırakın">
+          <Input type="number" min={0} step="0.01" value={s.fxRates?.USD ?? ""} onChange={(e) => setS({ ...s, fxRates: { ...(s.fxRates ?? {}), USD: e.target.value === "" ? 0 : Number(e.target.value) } })} />
+        </Field>
         <Field label="Mağaza senkron sıklığı">
           <Select value={s.syncIntervalHours ?? 6} onChange={(e) => setS({ ...s, syncIntervalHours: Number(e.target.value) })}>
             {[1, 3, 6, 12, 24].map((h) => (
@@ -294,8 +300,9 @@ function Preferences({ info, reload }: { info: StoreInfo; reload: () => void }) 
           icon={<Save className="size-4" />}
           onClick={async () => {
             try {
-              await api(`/stores/${info.store.id}`, { method: "PUT", body: { settings: { pricingStrategy: s.pricingStrategy, minMarginPct: s.minMarginPct ?? null, targetMarginPct: s.targetMarginPct ?? null, scanIntervalHours: s.scanIntervalHours, syncIntervalHours: s.syncIntervalHours } } });
-              toast({ tone: "success", title: "Tercihler kaydedildi" });
+              const fxRates = Object.fromEntries(Object.entries(s.fxRates ?? {}).filter(([, v]) => Number(v) > 0));
+              const r = await api<{ repriced?: number }>(`/stores/${info.store.id}`, { method: "PUT", body: { settings: { pricingStrategy: s.pricingStrategy, minMarginPct: s.minMarginPct ?? null, targetMarginPct: s.targetMarginPct ?? null, scanIntervalHours: s.scanIntervalHours, syncIntervalHours: s.syncIntervalHours, fxRates } } });
+              toast({ tone: "success", title: "Tercihler kaydedildi", body: r.repriced ? `${r.repriced} ürünün fiyatı yeni kurla güncellendi.` : undefined });
               reload();
             } catch (e) {
               toast({ tone: "danger", title: "Kaydedilemedi", body: (e as Error).message });

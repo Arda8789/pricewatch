@@ -87,6 +87,9 @@ export type StoreSettings = {
   pricingStrategy?: "profit" | "balanced" | "competitive";
   scanIntervalHours?: number; // rakip tarama sıklığı
   syncIntervalHours?: number; // mağaza ürün senkronu sıklığı
+  // Sabit döviz kurları (1 birim = X mağaza para birimi), ör. { EUR: 55 }. IdeaSoft'ta yabancı para ile girilen
+  // fiyatlar bu kurla mağaza para birimine (TL) çevrilir; çevrilemeyen fiyat kendi para biriminde kalır.
+  fxRates?: Record<string, number>;
 };
 
 export const stores = pgTable(
@@ -194,6 +197,11 @@ export const storeProducts = pgTable(
     discountType: integer("discount_type"),
     buyingPrice: money("buying_price"), // maliyet; API'den gelmezse null
     currency: text("currency"),
+    // IdeaSoft'tan gelen ham değerler (kur çevrimi öncesi). price/salePrice/buyingPrice mağaza para birimindedir.
+    sourceCurrency: text("source_currency"),
+    sourcePrice: money("source_price"),
+    sourceSalePrice: money("source_sale_price"),
+    sourceBuyingPrice: money("source_buying_price"),
     taxRate: integer("tax_rate"),
     taxIncluded: boolean("tax_included"),
     stockAmount: doublePrecision("stock_amount"),
@@ -234,6 +242,8 @@ export const productVariants = pgTable(
     barcode: text("barcode"),
     price: money("price"),
     salePrice: money("sale_price"),
+    sourcePrice: money("source_price"),
+    sourceSalePrice: money("source_sale_price"),
     stockAmount: doublePrecision("stock_amount"),
     status: text("status").notNull().default("active"),
     updatedAt: ts("updated_at").notNull().defaultNow(),

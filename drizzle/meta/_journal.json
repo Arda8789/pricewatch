@@ -15,6 +15,13 @@
       "when": 1796934884022,
       "tag": "0001_rail_default",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797006635578,
+      "tag": "0002_source_prices",
+      "breakpoints": true
     }
   ]
 }

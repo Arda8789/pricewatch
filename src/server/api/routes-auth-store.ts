@@ -1,3 +1,4 @@
+import { applyFx, fxOf } from "../pricing/fx";
 import { and, asc, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { clearSessionCookie, createSession, destroySession, loginSchema, readCookie, registerSchema, registerUser, SESSION_COOKIE, sessionCookie, verifyCredentials } from "../auth";
@@ -118,6 +119,7 @@ const settingsSchema = z.object({
   pricingStrategy: z.enum(["profit", "balanced", "competitive"]).optional(),
   scanIntervalHours: z.number().int().min(2).max(168).optional(),
   syncIntervalHours: z.number().int().min(1).max(48).optional(),
+  fxRates: z.record(z.string().regex(/^[A-Z]{3}$/), z.number().positive().max(100000)).optional(),
 });
 
 route("PUT", "/stores/:storeId", "store", async (ctx) => {
@@ -128,6 +130,12 @@ route("PUT", "/stores/:storeId", "store", async (ctx) => {
     .set({ ...(input.name ? { name: input.name } : {}), ...(input.logoUrl !== undefined ? { logoUrl: input.logoUrl } : {}), ...(settings ? { settings } : {}), ...(input.onboardingCompleted ? { onboardingCompletedAt: new Date() } : {}) })
     .where(eq(stores.id, ctx.store.id))
     .returning();
+  // Kur değiştiyse mevcut ürün fiyatları ham değerlerinden yeniden hesaplanır.
+  if (input.settings?.fxRates && JSON.stringify(input.settings.fxRates) !== JSON.stringify(ctx.store.settings.fxRates ?? {})) {
+    const r = await applyFx(s.id, fxOf(s));
+    await log("info", "store", "Döviz kuru güncellendi", { fxRates: input.settings.fxRates, repriced: r.repriced }, s.id);
+    return { ...s, repriced: r.repriced };
+  }
   return s;
 });
 

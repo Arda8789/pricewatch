@@ -4,6 +4,7 @@ import { db } from "@/server/db";
 import { priceHistory, productEvents, productVariants, reviews, storeIntegrations, storeProducts, stores } from "@/server/db/schema";
 import { completeConnection, startConnection, storeApi } from "@/server/integrations/connection";
 import { ideasoft, ideasoftSalePrice, normalizeProduct } from "@/server/integrations/ideasoft/adapter";
+import { applyFx, fxOf } from "@/server/pricing/fx";
 import { runProductSync, runProductSyncStep, type SyncResume } from "@/server/sync/productSync";
 import { hmacSha256Base64 } from "@/server/lib/crypto";
 import { FakeIdeasoft } from "./fakes/ideasoft";
@@ -37,7 +38,7 @@ describe("IdeaSoft dönüştürme", () => {
     expect(ideasoftSalePrice(100, 10, 1)).toBe(90);
     expect(ideasoftSalePrice(440, 326.7, 0)).toBe(326.7); // "Fiyat" tipinde değer indirimli fiyatın kendisi
     expect(ideasoftSalePrice(100, 0, 0)).toBe(100);
-    expect(ideasoftSalePrice(100, 150, 0)).toBe(100); // anlamsız indirim uygulanmaz
+    expect(ideasoftSalePrice(14.29, 15.5, 0)).toBe(15.5); // "Fiyat" tipinde girilen değer her zaman satış fiyatıdır (UstaPazar örneği)
   });
   it("ürün kaydını ortak modele çevirir; bilinmeyen alanları uydurmaz", () => {
     const p = normalizeProduct(
@@ -92,6 +93,36 @@ describe("OAuth ve senkron", () => {
     expect(count[0].n).toBe(250);
     const integ = await db().query.storeIntegrations.findFirst({ where: eq(storeIntegrations.storeId, store.id) });
     expect(integ?.lastFullSyncAt).toBeTruthy();
+  });
+
+  it("Euro fiyatları sabit kurla TL'ye çevirir; indirimli fiyatı esas alır; kur değişince yeniden hesaplar", async () => {
+    const p = fake.products.get(1001)!;
+    Object.assign(p, { price1: 14.29, discount: 15.5, discountType: 0, currency: { id: 3, abbr: "EUR", label: "EUR" }, taxIncluded: 1, tax: 20 });
+    const q = fake.products.get(1002)!;
+    Object.assign(q, { price1: 10, discount: 0, discountType: 1, currency: { id: 3, abbr: "EUR", label: "EUR" }, taxIncluded: 0, tax: 20 });
+    const { store } = await connect(fake);
+    await db().update(stores).set({ settings: { fxRates: { EUR: 55 } } }).where(eq(stores.id, store.id));
+    await runProductSync(store.id, "full");
+    const row = (ext: number) => db().query.storeProducts.findFirst({ where: and(eq(storeProducts.storeId, store.id), eq(storeProducts.externalId, ext)) });
+    const a = await row(1001);
+    expect(a?.salePrice).toBe(852.5); // 15,5 € × 55 — vitrindeki fiyat
+    expect(a?.price).toBe(785.95);
+    expect(a?.currency).toBe("TRY");
+    expect(a?.sourceCurrency).toBe("EUR");
+    expect(a?.sourceSalePrice).toBe(15.5);
+    const b = await row(1002);
+    expect(b?.salePrice).toBe(660); // KDV hariç: 10 × 55 × 1,20
+    // TL ürünler değişmez
+    expect((await row(1003))?.currency).toBe("TRY");
+    // kur değişimi
+    const s = await db().query.stores.findFirst({ where: eq(stores.id, store.id) });
+    await db().update(stores).set({ settings: { fxRates: { EUR: 50 } } }).where(eq(stores.id, store.id));
+    const r = await applyFx(store.id, fxOf({ ...s!, settings: { fxRates: { EUR: 50 } } }));
+    expect(r.repriced).toBe(2);
+    expect((await row(1001))?.salePrice).toBe(775);
+    // ikinci senkron: fiyat değişikliği sayılmaz
+    const st = await runProductSync(store.id, "full");
+    expect(st.priceChanges).toBe(0);
   });
 
   it("ilk tam senkron bütün sayfaları çeker, varyantları ve yorumları kaydeder", async () => {

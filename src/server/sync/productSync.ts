@@ -9,6 +9,8 @@
  * - Fiyat ve stok değişiklikleri `price_history` / `stock_history` tablolarına, diğer değişiklikler `product_events`e yazılır.
  * - İlk içe aktarımda ürün başına "yeni ürün" olayı üretilmez (gürültü olmasın diye).
  */
+import { notify } from "../notifications";
+import { convertPrices, fxOf, type Fx } from "../pricing/fx";
 import crypto from "node:crypto";
 import { and, eq, inArray, lt, ne, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -99,6 +101,7 @@ export async function runProductSyncStep(
   const store = await db().query.stores.findFirst({ where: eq(stores.id, storeId) });
   const integ = await db().query.storeIntegrations.findFirst({ where: eq(storeIntegrations.storeId, storeId) });
   if (!store || !integ) throw new Error("Mağaza bağlı değil.");
+  const fx = fxOf(store);
   const startedAt = resume ? new Date(resume.startedAt) : new Date();
   const existingCount = resume ? null : await db().select({ n: sql<number>`count(*)::int` }).from(storeProducts).where(eq(storeProducts.storeId, storeId));
   // Hiç tamamlanmış senkron yoksa (ör. yarıda kalmış ilk aktarım) ilk aktarım sayılır.
@@ -204,7 +207,7 @@ export async function runProductSyncStep(
     pages++;
     pagesThisRun++;
     const items = page.items.filter((p) => !p.parentExternalId); // varyantlar ana ürünün içinde işlenir
-    if (items.length) await upsertPage(storeId, items, initialImport, stats, { catPath: pathOf, brandName });
+    if (items.length) await upsertPage(storeId, items, initialImport, stats, { catPath: pathOf, brandName, fx });
     stats.processed += page.items.length;
     const pct = stats.total ? Math.min(99, Math.round((stats.processed / stats.total) * 100)) : undefined;
     await progress("products", "running", `${stats.processed}${stats.total ? " / " + stats.total : ""} ürün`, pct);
@@ -242,6 +245,23 @@ export async function runProductSyncStep(
     .update(storeIntegrations)
     .set({ lastSyncAt: startedAt, ...(effectiveMode === "full" ? { lastFullSyncAt: startedAt } : {}) })
     .where(eq(storeIntegrations.storeId, storeId));
+  // Kuru tanımlı olmayan yabancı para fiyatlar: kullanıcıdan sabit kur istenir.
+  const foreign = await db()
+    .select({ cur: storeProducts.currency, n: sql<number>`count(*)::int` })
+    .from(storeProducts)
+    .where(and(eq(storeProducts.storeId, storeId), ne(storeProducts.status, "deleted"), ne(storeProducts.currency, fx.storeCurrency)))
+    .groupBy(storeProducts.currency);
+  for (const f of foreign) {
+    if (!f.cur) continue;
+    await notify(storeId, {
+      type: "system",
+      severity: "warning",
+      title: `${f.n} ürünün fiyatı ${f.cur} cinsinden`,
+      body: `Rakiplerle doğru karşılaştırma için Ayarlar → Fiyatlandırma bölümünden sabit ${f.cur} kurunu girin.`,
+      link: "/settings",
+      dedupeKey: `fx-missing:${storeId}:${f.cur}`,
+    });
+  }
   await progress("finalize", "done", stats.deleted ? `${stats.deleted} ürün mağazada artık yok` : "Tamamlandı", 100);
   await log("info", "sync", "Ürün senkronu tamamlandı", { ...stats }, storeId);
   return { ...stats, partial: false };
@@ -252,7 +272,7 @@ async function upsertPage(
   items: NormalizedProduct[],
   initialImport: boolean,
   stats: SyncStats,
-  ctx: { catPath: (id: number) => string; brandName: Map<number, string> },
+  ctx: { catPath: (id: number) => string; brandName: Map<number, string>; fx: Fx },
 ) {
   const ids = items.map((p) => p.externalId);
   const existing = await db()
@@ -264,6 +284,7 @@ async function upsertPage(
 
   const valuesOf = (p: NormalizedProduct, hash: string) => {
       const primaryCat = p.categoryExternalIds[0];
+      const cv = convertPrices(ctx.fx, p);
       return {
         storeId,
         externalId: p.externalId,
@@ -277,12 +298,16 @@ async function upsertPage(
         brandName: p.brand?.name || (p.brand ? ctx.brandName.get(p.brand.externalId) : null) || null,
         categoryExternalIds: p.categoryExternalIds,
         primaryCategoryName: primaryCat ? ctx.catPath(primaryCat) || null : null,
-        price: p.price,
-        salePrice: p.salePrice,
+        price: cv.price,
+        salePrice: cv.salePrice,
         discount: p.discount,
         discountType: p.discountType,
-        buyingPrice: p.buyingPrice,
-        currency: p.currency,
+        buyingPrice: cv.buyingPrice,
+        currency: cv.currency,
+        sourceCurrency: p.currency,
+        sourcePrice: p.price,
+        sourceSalePrice: p.salePrice,
+        sourceBuyingPrice: p.buyingPrice,
         taxRate: p.taxRate,
         taxIncluded: p.taxIncluded,
         stockAmount: p.stockAmount,
@@ -318,7 +343,13 @@ async function upsertPage(
       const pid = (p: NormalizedProduct) => idByExt.get(p.externalId)!;
       if (!initialImport) await tx.insert(productEvents).values(fresh.map((p) => ({ storeId, productId: pid(p), type: "created", changes: {} })));
       const prices = fresh.filter((p) => p.salePrice !== null);
-      if (prices.length) await tx.insert(priceHistory).values(prices.map((p) => ({ storeId, storeProductId: pid(p), price: p.salePrice, listPrice: p.price, currency: p.currency })));
+      if (prices.length)
+        await tx.insert(priceHistory).values(
+          prices.map((p) => {
+            const cv = convertPrices(ctx.fx, p);
+            return { storeId, storeProductId: pid(p), price: cv.salePrice, listPrice: cv.price, currency: cv.currency };
+          }),
+        );
       const stocks = fresh.filter((p) => p.inStock !== null);
       if (stocks.length) await tx.insert(stockHistory).values(stocks.map((p) => ({ storeId, storeProductId: pid(p), inStock: p.inStock, stockAmount: p.stockAmount })));
     }
@@ -354,11 +385,11 @@ async function upsertPage(
             if ((old[k] ?? null) !== (values[k] ?? null)) changes[k] = { from: old[k], to: values[k] };
           }
           if (old.status === "deleted") await tx.insert(productEvents).values({ storeId, productId, type: "reactivated", changes: {} });
-          const priceChanged = !numEq(old.salePrice, p.salePrice) || !numEq(old.price, p.price);
+          const priceChanged = !numEq(old.salePrice, values.salePrice) || !numEq(old.price, values.price);
           if (priceChanged) {
             stats.priceChanges++;
-            await tx.insert(priceHistory).values({ storeId, storeProductId: productId, price: p.salePrice, listPrice: p.price, currency: p.currency });
-            await tx.insert(productEvents).values({ storeId, productId, type: "price_change", changes: { salePrice: { from: old.salePrice, to: p.salePrice }, price: { from: old.price, to: p.price } } });
+            await tx.insert(priceHistory).values({ storeId, storeProductId: productId, price: values.salePrice, listPrice: values.price, currency: values.currency });
+            await tx.insert(productEvents).values({ storeId, productId, type: "price_change", changes: { salePrice: { from: old.salePrice, to: values.salePrice }, price: { from: old.price, to: values.price } } });
           }
           if (old.inStock !== p.inStock || !numEq(old.stockAmount, p.stockAmount)) {
             stats.stockChanges++;
@@ -371,12 +402,13 @@ async function upsertPage(
       // varyantlar
       if (p.variants.length) {
         for (const v of p.variants) {
+          const vc = convertPrices(ctx.fx, { currency: p.currency, price: v.price, salePrice: v.salePrice, buyingPrice: null, taxIncluded: p.taxIncluded, taxRate: p.taxRate });
           await tx
             .insert(productVariants)
-            .values({ storeId, productId, externalId: v.externalId, name: v.name, sku: v.sku, barcode: v.barcode, price: v.price, salePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status })
+            .values({ storeId, productId, externalId: v.externalId, name: v.name, sku: v.sku, barcode: v.barcode, price: vc.price, salePrice: vc.salePrice, sourcePrice: v.price, sourceSalePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status })
             .onConflictDoUpdate({
               target: [productVariants.storeId, productVariants.externalId],
-              set: { productId, name: v.name, sku: v.sku, barcode: v.barcode, price: v.price, salePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status, updatedAt: now },
+              set: { productId, name: v.name, sku: v.sku, barcode: v.barcode, price: vc.price, salePrice: vc.salePrice, sourcePrice: v.price, sourceSalePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status, updatedAt: now },
             });
         }
         await tx
