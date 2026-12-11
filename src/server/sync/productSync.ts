@@ -1,0 +1,347 @@
+/**
+ * Ürün senkronizasyonu (platformdan bağımsız; yalnızca StoreApi kullanır).
+ *
+ * - Tam senkron: bütün ürünler `sinceId` ile sayfa sayfa okunur; sonunda bu turda görülmeyen ürünler "silindi" sayılır
+ *   (yalnızca bütün sayfalar hatasız okunduysa).
+ * - Artımlı senkron: yalnızca son senkrondan bu yana güncellenenler (`updatedSince`, 2 saat örtüşmeli).
+ *   Silinenler artımlı senkronda görülemez: webhook (product/delete) ve günlük tam senkron bunu yakalar.
+ * - Her ürünün içerik özeti (hash) saklanır; değişmeyen ürün yeniden yazılmaz.
+ * - Fiyat ve stok değişiklikleri `price_history` / `stock_history` tablolarına, diğer değişiklikler `product_events`e yazılır.
+ * - İlk içe aktarımda ürün başına "yeni ürün" olayı üretilmez (gürültü olmasın diye).
+ */
+import crypto from "node:crypto";
+import { and, eq, inArray, lt, ne, sql } from "drizzle-orm";
+import { db } from "../db";
+import { brands, categories, priceHistory, productEvents, productVariants, reviews, stockHistory, storeIntegrations, storeProducts, stores } from "../db/schema";
+import type { JobProgress } from "../db/schema";
+import { storeApi } from "../integrations/connection";
+import type { NormalizedProduct, StoreApi } from "../integrations/types";
+import { log } from "../lib/logger";
+
+export type SyncMode = "full" | "incremental";
+
+export type SyncStats = {
+  mode: SyncMode;
+  total: number | null;
+  processed: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  deleted: number;
+  priceChanges: number;
+  stockChanges: number;
+  categories: number;
+  brands: number;
+  reviews: number | null;
+  initialImport: boolean;
+};
+
+type Step = NonNullable<JobProgress["steps"]>[number];
+
+export const SYNC_STEPS: Step[] = [
+  { key: "connect", label: "Mağaza bağlantısı doğrulanıyor", state: "pending" },
+  { key: "permissions", label: "API izinleri kontrol ediliyor", state: "pending" },
+  { key: "count", label: "Ürünler listeleniyor", state: "pending" },
+  { key: "taxonomy", label: "Kategoriler ve markalar eşleştiriliyor", state: "pending" },
+  { key: "products", label: "Ürün bilgileri aktarılıyor", state: "pending" },
+  { key: "reviews", label: "Ürün yorumları alınıyor", state: "pending" },
+  { key: "finalize", label: "Senkronizasyon tamamlanıyor", state: "pending" },
+];
+
+export function hashProduct(p: NormalizedProduct): string {
+  const { createdAt: _c, updatedAt: _u, ...rest } = p;
+  return crypto.createHash("sha1").update(JSON.stringify(rest)).digest("hex");
+}
+
+const numEq = (a: number | null | undefined, b: number | null | undefined) => (a ?? null) === (b ?? null) || (a != null && b != null && Math.abs(a - b) < 0.005);
+
+export async function runProductSync(
+  storeId: string,
+  mode: SyncMode,
+  onProgress: (p: JobProgress) => Promise<void> = async () => {},
+  apiOverride?: StoreApi,
+): Promise<SyncStats> {
+  const steps: Step[] = SYNC_STEPS.map((s) => ({ ...s }));
+  const progress = async (key: string, state: Step["state"], detail?: string, pct?: number) => {
+    const s = steps.find((x) => x.key === key)!;
+    s.state = state;
+    if (detail !== undefined) s.detail = detail;
+    await onProgress({ step: key, pct, message: s.label, steps: steps.map((x) => ({ ...x })) });
+  };
+
+  const store = await db().query.stores.findFirst({ where: eq(stores.id, storeId) });
+  const integ = await db().query.storeIntegrations.findFirst({ where: eq(storeIntegrations.storeId, storeId) });
+  if (!store || !integ) throw new Error("Mağaza bağlı değil.");
+  const startedAt = new Date();
+  const existingCount = await db().select({ n: sql<number>`count(*)::int` }).from(storeProducts).where(eq(storeProducts.storeId, storeId));
+  const initialImport = existingCount[0].n === 0;
+  const effectiveMode: SyncMode = initialImport || !integ.lastSyncAt ? "full" : mode;
+  const updatedSince = effectiveMode === "incremental" && integ.lastSyncAt ? new Date(integ.lastSyncAt.getTime() - 2 * 3600_000) : undefined;
+  const stats: SyncStats = {
+    mode: effectiveMode,
+    total: null,
+    processed: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    deleted: 0,
+    priceChanges: 0,
+    stockChanges: 0,
+    categories: 0,
+    brands: 0,
+    reviews: null,
+    initialImport,
+  };
+
+  // 1. bağlantı
+  await progress("connect", "running");
+  const api = apiOverride ?? (await storeApi(storeId));
+  await progress("connect", "done", `${integ.apiHost}`);
+
+  // 2. izinler
+  await progress("permissions", "running");
+  const perms = await api.checkPermissions();
+  const missing = perms.filter((p) => p.required && p.granted === false);
+  if (missing.length) {
+    await progress("permissions", "failed", `Eksik izin: ${missing.map((m) => m.label).join(", ")}`);
+    throw new Error(`IdeaSoft API kaydında gerekli izinler yok: ${missing.map((m) => m.label).join(", ")}. Mağaza panelinde Entegrasyonlar → API kaydına bu izinleri ekleyin.`);
+  }
+  const optionalMissing = perms.filter((p) => !p.required && p.granted === false);
+  await progress("permissions", "done", optionalMissing.length ? `İsteğe bağlı izin yok: ${optionalMissing.map((m) => m.label).join(", ")}` : "Gerekli izinler tamam");
+
+  // 3. sayım
+  await progress("count", "running");
+  stats.total = await api.countProducts(updatedSince ? { updatedSince } : undefined).catch(() => null);
+  await progress("count", "done", stats.total === null ? "Toplam sayı alınamadı" : `${stats.total} ürün${updatedSince ? " (güncellenen)" : ""}`);
+
+  // 4. kategoriler ve markalar
+  await progress("taxonomy", "running");
+  const cats = await api.listCategories();
+  const catById = new Map(cats.map((c) => [c.externalId, c]));
+  const pathOf = (id: number) => {
+    const parts: string[] = [];
+    let cur = catById.get(id);
+    for (let i = 0; cur && i < 8; i++) {
+      parts.unshift(cur.name);
+      cur = cur.parentExternalId ? catById.get(cur.parentExternalId) : undefined;
+    }
+    return parts.join(" > ");
+  };
+  for (let i = 0; i < cats.length; i += 200) {
+    const chunk = cats.slice(i, i + 200);
+    await db()
+      .insert(categories)
+      .values(chunk.map((c) => ({ storeId, externalId: c.externalId, name: c.name, slug: c.slug, parentExternalId: c.parentExternalId, status: c.status, path: pathOf(c.externalId) })))
+      .onConflictDoUpdate({
+        target: [categories.storeId, categories.externalId],
+        set: { name: sql`excluded.name`, slug: sql`excluded.slug`, parentExternalId: sql`excluded.parent_external_id`, status: sql`excluded.status`, path: sql`excluded.path`, updatedAt: new Date() },
+      });
+  }
+  const brandRows = await api.listBrands();
+  for (let i = 0; i < brandRows.length; i += 200) {
+    await db()
+      .insert(brands)
+      .values(brandRows.slice(i, i + 200).map((b) => ({ storeId, externalId: b.externalId, name: b.name, slug: b.slug })))
+      .onConflictDoUpdate({ target: [brands.storeId, brands.externalId], set: { name: sql`excluded.name`, slug: sql`excluded.slug`, updatedAt: new Date() } });
+  }
+  stats.categories = cats.length;
+  stats.brands = brandRows.length;
+  const brandName = new Map(brandRows.map((b) => [b.externalId, b.name]));
+  await progress("taxonomy", "done", `${cats.length} kategori, ${brandRows.length} marka`);
+
+  // 5. ürünler
+  await progress("products", "running", "0 ürün", 0);
+  let cursor: number | null = null;
+  let pages = 0;
+  for (;;) {
+    const page = await api.listProducts({ cursor, updatedSince });
+    pages++;
+    const items = page.items.filter((p) => !p.parentExternalId); // varyantlar ana ürünün içinde işlenir
+    if (items.length) await upsertPage(storeId, items, initialImport, stats, { catPath: pathOf, brandName });
+    stats.processed += page.items.length;
+    const pct = stats.total ? Math.min(99, Math.round((stats.processed / stats.total) * 100)) : undefined;
+    await progress("products", "running", `${stats.processed}${stats.total ? " / " + stats.total : ""} ürün`, pct);
+    if (!page.nextCursor || pages > 5000) break;
+    cursor = page.nextCursor;
+  }
+  await progress("products", "done", `${stats.created} yeni, ${stats.updated} güncellenen, ${stats.unchanged} değişmeyen`, 100);
+
+  // 6. yorumlar (izin varsa)
+  await progress("reviews", "running");
+  try {
+    const rv = await api.listReviews({ limit: 100 });
+    if (rv === null) {
+      await progress("reviews", "skipped", "Yorum okuma izni yok");
+    } else {
+      stats.reviews = await saveOwnReviews(storeId, rv);
+      await progress("reviews", "done", `${rv.length} yorum`);
+    }
+  } catch (e) {
+    await progress("reviews", "skipped", `Yorumlar alınamadı: ${(e as Error).message.slice(0, 120)}`);
+  }
+
+  // 7. bitiş: tam senkronda görülmeyenler silindi
+  await progress("finalize", "running");
+  if (effectiveMode === "full") {
+    const gone = await db()
+      .update(storeProducts)
+      .set({ status: "deleted", deletedAt: new Date() })
+      .where(and(eq(storeProducts.storeId, storeId), lt(storeProducts.lastSeenAt, startedAt), ne(storeProducts.status, "deleted")))
+      .returning({ id: storeProducts.id });
+    stats.deleted = gone.length;
+    if (gone.length) await db().insert(productEvents).values(gone.map((g) => ({ storeId, productId: g.id, type: "deleted", changes: {} })));
+  }
+  await db()
+    .update(storeIntegrations)
+    .set({ lastSyncAt: startedAt, ...(effectiveMode === "full" ? { lastFullSyncAt: startedAt } : {}) })
+    .where(eq(storeIntegrations.storeId, storeId));
+  await progress("finalize", "done", stats.deleted ? `${stats.deleted} ürün mağazada artık yok` : "Tamamlandı", 100);
+  await log("info", "sync", "Ürün senkronu tamamlandı", { ...stats }, storeId);
+  return stats;
+}
+
+async function upsertPage(
+  storeId: string,
+  items: NormalizedProduct[],
+  initialImport: boolean,
+  stats: SyncStats,
+  ctx: { catPath: (id: number) => string; brandName: Map<number, string> },
+) {
+  const ids = items.map((p) => p.externalId);
+  const existing = await db()
+    .select()
+    .from(storeProducts)
+    .where(and(eq(storeProducts.storeId, storeId), inArray(storeProducts.externalId, ids)));
+  const byExt = new Map(existing.map((e) => [e.externalId, e]));
+  const now = new Date();
+
+  await db().transaction(async (tx) => {
+    for (const p of items) {
+      const hash = hashProduct(p);
+      const old = byExt.get(p.externalId);
+      const primaryCat = p.categoryExternalIds[0];
+      const values = {
+        storeId,
+        externalId: p.externalId,
+        name: p.name,
+        fullName: p.fullName,
+        slug: p.slug,
+        url: p.url,
+        sku: p.sku,
+        barcode: p.barcode,
+        brandExternalId: p.brand?.externalId ?? null,
+        brandName: p.brand?.name || (p.brand ? ctx.brandName.get(p.brand.externalId) : null) || null,
+        categoryExternalIds: p.categoryExternalIds,
+        primaryCategoryName: primaryCat ? ctx.catPath(primaryCat) || null : null,
+        price: p.price,
+        salePrice: p.salePrice,
+        discount: p.discount,
+        discountType: p.discountType,
+        buyingPrice: p.buyingPrice,
+        currency: p.currency,
+        taxRate: p.taxRate,
+        taxIncluded: p.taxIncluded,
+        stockAmount: p.stockAmount,
+        inStock: p.inStock,
+        status: p.status,
+        hasVariants: p.variants.length > 0,
+        variantCount: p.variants.length,
+        images: p.images,
+        pageTitle: p.pageTitle,
+        metaDescription: p.metaDescription,
+        descriptionHtml: p.descriptionHtml,
+        shortDescription: p.shortDescription,
+        searchKeywords: p.searchKeywords,
+        externalCreatedAt: p.createdAt,
+        externalUpdatedAt: p.updatedAt,
+        contentHash: hash,
+        lastSeenAt: now,
+        deletedAt: null,
+      };
+      let productId: string;
+      if (!old) {
+        const [row] = await tx.insert(storeProducts).values(values).returning({ id: storeProducts.id });
+        productId = row.id;
+        stats.created++;
+        if (!initialImport) await tx.insert(productEvents).values({ storeId, productId, type: "created", changes: {} });
+        if (p.salePrice !== null) await tx.insert(priceHistory).values({ storeId, storeProductId: productId, price: p.salePrice, listPrice: p.price, currency: p.currency });
+        if (p.inStock !== null) await tx.insert(stockHistory).values({ storeId, storeProductId: productId, inStock: p.inStock, stockAmount: p.stockAmount });
+      } else {
+        productId = old.id;
+        if (old.contentHash === hash && old.status !== "deleted") {
+          await tx.update(storeProducts).set({ lastSeenAt: now }).where(eq(storeProducts.id, old.id));
+          stats.unchanged++;
+        } else {
+          await tx.update(storeProducts).set(values).where(eq(storeProducts.id, old.id));
+          stats.updated++;
+          const changes: Record<string, { from: unknown; to: unknown }> = {};
+          for (const k of ["name", "sku", "barcode", "status", "pageTitle", "metaDescription", "brandName"] as const) {
+            if ((old[k] ?? null) !== (values[k] ?? null)) changes[k] = { from: old[k], to: values[k] };
+          }
+          if (old.status === "deleted") await tx.insert(productEvents).values({ storeId, productId, type: "reactivated", changes: {} });
+          const priceChanged = !numEq(old.salePrice, p.salePrice) || !numEq(old.price, p.price);
+          if (priceChanged) {
+            stats.priceChanges++;
+            await tx.insert(priceHistory).values({ storeId, storeProductId: productId, price: p.salePrice, listPrice: p.price, currency: p.currency });
+            await tx.insert(productEvents).values({ storeId, productId, type: "price_change", changes: { salePrice: { from: old.salePrice, to: p.salePrice }, price: { from: old.price, to: p.price } } });
+          }
+          if (old.inStock !== p.inStock || !numEq(old.stockAmount, p.stockAmount)) {
+            stats.stockChanges++;
+            await tx.insert(stockHistory).values({ storeId, storeProductId: productId, inStock: p.inStock, stockAmount: p.stockAmount });
+            if (old.inStock !== p.inStock) await tx.insert(productEvents).values({ storeId, productId, type: "stock_change", changes: { inStock: { from: old.inStock, to: p.inStock } } });
+          }
+          if (Object.keys(changes).length) await tx.insert(productEvents).values({ storeId, productId, type: "updated", changes });
+        }
+      }
+      // varyantlar
+      if (p.variants.length) {
+        for (const v of p.variants) {
+          await tx
+            .insert(productVariants)
+            .values({ storeId, productId, externalId: v.externalId, name: v.name, sku: v.sku, barcode: v.barcode, price: v.price, salePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status })
+            .onConflictDoUpdate({
+              target: [productVariants.storeId, productVariants.externalId],
+              set: { productId, name: v.name, sku: v.sku, barcode: v.barcode, price: v.price, salePrice: v.salePrice, stockAmount: v.stockAmount, status: v.status, updatedAt: now },
+            });
+        }
+        await tx
+          .delete(productVariants)
+          .where(and(eq(productVariants.productId, productId), sql`${productVariants.externalId} not in (${sql.join(p.variants.map((v) => sql`${v.externalId}`), sql`, `)})`));
+      } else if (old?.hasVariants) {
+        await tx.delete(productVariants).where(eq(productVariants.productId, productId));
+      }
+    }
+  });
+}
+
+async function saveOwnReviews(storeId: string, rows: Awaited<ReturnType<StoreApi["listReviews"]>> & object) {
+  if (!rows.length) return 0;
+  const exts = [...new Set(rows.map((r) => r.productExternalId).filter((x): x is number => x !== null))];
+  const prods = exts.length
+    ? await db()
+        .select({ id: storeProducts.id, ext: storeProducts.externalId })
+        .from(storeProducts)
+        .where(and(eq(storeProducts.storeId, storeId), inArray(storeProducts.externalId, exts)))
+    : [];
+  const pid = new Map(prods.map((p) => [p.ext, p.id]));
+  let n = 0;
+  for (const r of rows) {
+    if (r.status === 0) continue; // onaylanmamış / pasif yorum
+    const res = await db()
+      .insert(reviews)
+      .values({
+        storeId,
+        source: "own",
+        storeProductId: r.productExternalId ? (pid.get(r.productExternalId) ?? null) : null,
+        externalId: r.externalId,
+        rating: r.rating,
+        title: r.title,
+        content: r.content,
+        reviewedAt: r.createdAt,
+      })
+      .onConflictDoNothing()
+      .returning({ id: reviews.id });
+    n += res.length;
+  }
+  return n;
+}

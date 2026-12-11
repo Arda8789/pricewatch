@@ -1,0 +1,384 @@
+@import "tailwindcss";
+
+/*
+ * PriceWatch tasarım sistemi — merkezi tokenlar (docs/DESIGN_SYSTEM.md).
+ * İki tema ayrı ayrı tasarlandı; bileşenler yalnızca bu rol tokenlarını kullanır, sabit renk kullanmaz.
+ * Tema: <html data-theme="light|dark">. "Sistem" tercihi açılışta betikle çözülür.
+ */
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f4fa;
+  --bg-elev: #ffffff;
+  --rail: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #f5f6fc;
+  --surface-3: #eceef7;
+  --surface-hover: #f0f1f9;
+  --border: #e4e6f1;
+  --border-strong: #d0d3e6;
+  --ambient: radial-gradient(900px 520px at 88% -8%, rgba(120, 100, 255, 0.10), transparent 70%);
+  --text-1: #14162f;
+  --text-2: #4f5474;
+  --text-3: #6b6f8f;
+  --text-inv: #ffffff;
+  --accent: #5b4bea;
+  --accent-hover: #4b3bd9;
+  --accent-solid: #5b4bea;
+  --on-accent: #ffffff;
+  --accent-soft: #eeebff;
+  --accent-text: #4a3bd0;
+  --accent-2: #2f6fe8;
+  --accent-2-soft: #e8f0ff;
+  --lavender: #b8b0ff;
+  --success: #0f7a42;
+  --success-soft: #e5f6ec;
+  --warning: #9a5c00;
+  --warning-soft: #fff3df;
+  --danger: #cf3537;
+  --danger-soft: #fdeaea;
+  --info: #2f6fe8;
+  --info-soft: #e8f0ff;
+  --shadow-sm: 0 1px 2px rgba(20, 22, 47, 0.04);
+  --shadow-md: 0 1px 2px rgba(20, 22, 47, 0.04), 0 10px 28px -14px rgba(20, 22, 47, 0.14);
+  --shadow-lg: 0 2px 6px rgba(20, 22, 47, 0.05), 0 24px 56px -20px rgba(20, 22, 47, 0.25);
+  --ring: rgba(91, 75, 234, 0.35);
+  --overlay: rgba(20, 22, 47, 0.35);
+  --skeleton: #eceef7;
+  --skeleton-shine: #f7f8fc;
+  --hero-from: #1b1d44;
+  --hero-to: #2c2370;
+  --chart-grid: #e8eaf3;
+  --chart-axis: #868aa8;
+  --series-1: #6a4ce2; /* mağazanız */
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #ec4647;
+  --series-5: #257de0;
+  --series-6: #f2a600;
+  --series-7: #ee7fac;
+  --series-8: #008a17;
+  --scroll-thumb: #d4d7e6;
+  --hs-wave: #8f80ff;
+  --brief-from: #8b7cff;
+  --brief-mid: #6352ea;
+  --brief-to: #4b3fd0;
+  --brief-hill: #b3a9ff;
+  --brief-hill2: #3f34b8;
+  --hs-star: #9c90e8;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d0e1c;
+  --bg-elev: #0a0b16;
+  --rail: #0a0b16;
+  --surface-1: #14152a;
+  --surface-2: #1b1c35;
+  --surface-3: #22243f;
+  --surface-hover: #1e2039;
+  --border: rgba(255, 255, 255, 0.065);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --ambient: radial-gradient(1000px 560px at 86% -10%, rgba(112, 92, 255, 0.16), transparent 70%), radial-gradient(700px 400px at 10% 110%, rgba(60, 90, 255, 0.06), transparent 70%);
+  --text-1: #eceefe;
+  --text-2: #a7abd2;
+  --text-3: #8a8eb8;
+  --text-inv: #0b0c1a;
+  --accent: #8576ff;
+  --accent-hover: #9a8dff;
+  --accent-solid: #6253e8;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(133, 118, 255, 0.14);
+  --accent-text: #b3a9ff;
+  --accent-2: #5b9bff;
+  --accent-2-soft: rgba(91, 155, 255, 0.14);
+  --lavender: #c7bfff;
+  --success: #3ccf86;
+  --success-soft: rgba(60, 207, 134, 0.13);
+  --warning: #f5b544;
+  --warning-soft: rgba(245, 181, 68, 0.13);
+  --danger: #f06566;
+  --danger-soft: rgba(240, 101, 102, 0.13);
+  --info: #5b9bff;
+  --info-soft: rgba(91, 155, 255, 0.13);
+  --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.02) inset;
+  --shadow-md: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 14px 34px -18px rgba(0, 0, 0, 0.7);
+  --shadow-lg: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 28px 64px -24px rgba(0, 0, 0, 0.85);
+  --ring: rgba(133, 118, 255, 0.45);
+  --overlay: rgba(4, 5, 14, 0.62);
+  --skeleton: #181b36;
+  --skeleton-shine: #22264a;
+  --hero-from: #0c0d22;
+  --hero-to: #1a1550;
+  --chart-grid: rgba(160, 164, 230, 0.1);
+  --chart-axis: #7175a0;
+  --series-1: #9887ef;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #eb6263;
+  --series-5: #338ced;
+  --series-6: #d28e05;
+  --series-7: #e24d8b;
+  --series-8: #0aac23;
+  --scroll-thumb: #2a2e55;
+  --hs-wave: #9d8cff;
+  --brief-from: #2a2370;
+  --brief-mid: #191744;
+  --brief-to: #14123a;
+  --brief-hill: #3a2f8f;
+  --brief-hill2: #241d63;
+  --hs-star: #ffffff;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-elev: var(--bg-elev);
+  --color-rail: var(--rail);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-surface-hover: var(--surface-hover);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-ink-1: var(--text-1);
+  --color-ink-2: var(--text-2);
+  --color-ink-3: var(--text-3);
+  --color-ink-inv: var(--text-inv);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-solid: var(--accent-solid);
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-text: var(--accent-text);
+  --color-accent-2: var(--accent-2);
+  --color-accent-2-soft: var(--accent-2-soft);
+  --color-lavender: var(--lavender);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-inter-display), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* Tek köşe sistemi: kart 20, iç kart 14, kontrol 12, küçük 8, hap 999 */
+  --radius-card: 18px;
+  --radius-inner: 14px;
+  --radius-control: 12px;
+  --radius-sm: 8px;
+  --shadow-card: var(--shadow-md);
+  --shadow-pop: var(--shadow-lg);
+  --animate-fade-up: fade-up 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-fade-in: fade-in 0.25s ease-out both;
+  --animate-scale-in: scale-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-slide-in: slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+}
+@keyframes shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+@keyframes orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes float {
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes pulse-soft {
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes dash {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+html {
+  background: var(--bg);
+}
+body {
+  background: var(--ambient), var(--bg);
+  background-attachment: fixed;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+html.theme-transition,
+html.theme-transition * {
+  transition:
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    color 0.2s ease,
+    fill 0.2s ease,
+    stroke 0.2s ease !important;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: var(--date-icon-filter, none);
+  opacity: 0.6;
+}
+[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.8);
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--skeleton) 0, var(--skeleton-shine) 120px, var(--skeleton) 240px);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-md);
+}
+
+.prose-ai p {
+  margin: 0.5em 0;
+}
+.prose-ai ul,
+.prose-ai ol {
+  margin: 0.5em 0;
+  padding-left: 1.25em;
+}
+.prose-ai ul {
+  list-style: disc;
+}
+.prose-ai ol {
+  list-style: decimal;
+}
+.prose-ai li {
+  margin: 0.2em 0;
+}
+.prose-ai h3,
+.prose-ai h4 {
+  font-weight: 600;
+  margin: 0.9em 0 0.35em;
+}
+.prose-ai a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.prose-ai table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  font-size: 0.85em;
+}
+.prose-ai th,
+.prose-ai td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+}
+.prose-ai th {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.prose-ai code {
+  background: var(--surface-3);
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 0.88em;
+}
+
+/* Recharts tema uyumu */
+.recharts-cartesian-grid line {
+  stroke: var(--chart-grid);
+}
+.recharts-text {
+  fill: var(--chart-axis);
+  font-size: 11px;
+}
+.recharts-tooltip-cursor {
+  stroke: var(--border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .card {
+    border: 1px solid CanvasText;
+  }
+}
