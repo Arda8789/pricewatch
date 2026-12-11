@@ -25,3 +25,10 @@ AI için `ANTHROPIC_API_KEY`. IdeaSoft App Store ortak uygulaması onaylanınca 
 ## Üretim (GitHub/Railway aşamasında)
 İki servis önerilir: web (`npm run build && npm start`) ve işçi (`npm run worker`), aynı Postgres. `RUN_WORKER_INLINE=0`. Göç: `npm run db:migrate` yayından önce.
 Bu aşama kullanıcı isteyene kadar yapılmadı.
+
+## Vercel'e yayınlama
+1. Vercel → Add New Project → GitHub deposunu içe aktar (Framework: Next.js; derleme komutu `vercel.json` içinde: `npm run vercel-build`, önce veritabanı göçlerini uygular).
+2. Storage → Neon (Postgres) ekle; `DATABASE_URL` kendiliğinden tanımlanır.
+3. Environment Variables: `APP_URL` (ör. https://pricewatch.vercel.app), `ENCRYPTION_KEY` (64 karakter hex: `openssl rand -hex 32`), `CRON_SECRET` (rastgele uzun metin), isteğe bağlı `ANTHROPIC_API_KEY`, `IDEASOFT_CLIENT_ID`, `IDEASOFT_CLIENT_SECRET`.
+4. Arka plan işleri: Vercel'de sürekli işçi yoktur. İşler her API isteğinden sonra (`after`) ve `/api/cron/tick` çağrısıyla işlenir. Hobby planında cron günde bir kez çalışır; daha sık tarama için Pro planda `vercel.json` cron sıklığını artırın ya da harici bir zamanlayıcıyla `Authorization: Bearer <CRON_SECRET>` başlığıyla 5 dakikada bir çağırın.
+5. Bilinen sınır: tek bir iş en fazla 300 sn sürebilir; süreyi aşan bir iş (ör. çok büyük katalogda ilk senkron) 30 dk sonra yeniden kuyruğa alınır; böyle kataloglar için ayrı bir işçi sunucusu (`npm run worker`) önerilir.
