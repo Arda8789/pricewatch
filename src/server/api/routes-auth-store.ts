@@ -149,7 +149,7 @@ route("POST", "/stores/:storeId/connect", "store", async (ctx) => {
   const raw = (input.apiHost || ctx.store.domain).trim();
   const testHost = env().ALLOW_PRIVATE_HOSTS === "1" && /^127\.0\.0\.1:\d+$/.test(raw);
   const apiHost = testHost ? raw : raw.toLowerCase().replace(/^[a-z]+:\/\//, "").split("/")[0];
-  if (!testHost && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(apiHost)) throw badRequest("Geçerli bir mağaza alan adı girin (ör. www.ustapazar.com).");
+  if (!testHost && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(apiHost)) throw badRequest("Geçerli bir mağaza alan adı girin (ör. ustapazar.myideasoft.com).");
   return startConnection({ storeId: ctx.store.id, userId: ctx.session.user.id, apiHost, clientId: input.clientId, clientSecret: input.clientSecret });
 });
 

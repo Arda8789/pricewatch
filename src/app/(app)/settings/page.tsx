@@ -1,4 +1,5 @@
 "use client";
+import { defaultPanelHost } from "@/lib/ideasoft-host";
 import { Brain, CheckCircle2, Monitor, Moon, Palette, Plug, RefreshCw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Store, Sun, Trash2, XCircle } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
@@ -106,7 +107,7 @@ function General({ info, reload }: { info: StoreInfo; reload: () => void }) {
 function Connection({ info, reload }: { info: StoreInfo; reload: () => void }) {
   const toast = useToast();
   const perms = useApi<{ permissions: { key: string; label: string; required: boolean; granted: boolean | null; note?: string }[] | null; error?: string }>(info.connection?.status === "connected" ? `/stores/${info.store.id}/permissions` : null);
-  const [host, setHost] = useState(info.connection?.apiHost ?? info.store.domain);
+  const [host, setHost] = useState(defaultPanelHost(info.connection?.apiHost ?? info.store.domain));
   const [cid, setCid] = useState(info.connection?.clientId ?? "");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState<string | null>(null);

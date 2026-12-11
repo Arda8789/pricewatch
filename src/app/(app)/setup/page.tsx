@@ -1,4 +1,5 @@
 "use client";
+import { cleanHost, defaultPanelHost } from "@/lib/ideasoft-host";
 import { ArrowRight, Check, CheckCircle2, CircleDashed, Copy, ExternalLink, KeyRound, Loader2, Plug, Store, Swords, XCircle } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
@@ -80,7 +81,9 @@ function CreateStore({ onCreated }: { onCreated: (id: string) => void }) {
 
 function Connect({ storeId, domain, appCredentials, onSkip }: { storeId: string; domain: string; appCredentials: boolean; onSkip: () => void }) {
   const toast = useToast();
-  const [host, setHost] = useState(domain.startsWith("www.") || domain.endsWith("myideasoft.com") ? domain : `www.${domain}`);
+  // Varsayılan: IdeaSoft panel adresi (magaza.myideasoft.com). Kendi alan adına (www.magaza.com) gönderilince
+  // oturum o alan adında olmadığı için IdeaSoft giriş ekranı açılır ve girişten sonra yetki parametrelerini kaybeder.
+  const [host, setHost] = useState(defaultPanelHost(domain));
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
@@ -142,9 +145,24 @@ function Connect({ storeId, domain, appCredentials, onSkip }: { storeId: string;
         }}
       >
         {err && <Notice tone="danger">{err}</Notice>}
-        <Field label="IdeaSoft mağaza alan adı" hint="Panelin açıldığı adres: magaza.myideasoft.com ya da www.magaza.com" htmlFor="host">
+        <Field label="IdeaSoft panel adresi" hint="Yönetim panelini açtığınızda tarayıcıda görünen adres (genellikle magaza.myideasoft.com)" htmlFor="host">
           <Input id="host" required value={host} onChange={(e) => setHost(e.target.value)} />
         </Field>
+        <div className="rounded-[var(--radius-inner)] border border-line bg-surface-2 p-4 text-sm text-ink-2">
+          <div className="mb-1 font-medium text-ink-1">Önce panele giriş yapın</div>
+          <p>
+            IdeaSoft, giriş ekranından sonra bağlantı bilgilerini kaybedip &quot;Doğrulama Hatası&quot; gösterebiliyor. Bunu önlemek için aynı tarayıcıda panele giriş yapın, sonra
+            bu sayfaya dönüp aşağıdaki düğmeye basın.
+          </p>
+          <a
+            className="mt-2 inline-flex items-center gap-1.5 font-medium text-accent-text hover:underline"
+            href={`https://${cleanHost(host)}/panel`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {cleanHost(host)}/panel adresini yeni sekmede aç <ExternalLink className="size-3.5" />
+          </a>
+        </div>
         {!appCredentials && (
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Client ID" htmlFor="cid">
